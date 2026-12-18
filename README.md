@@ -170,7 +170,7 @@ export ADMIN_EMAIL=admin@linkpulse.local ADMIN_PASSWORD=admin12345
 mvn spring-boot:run
 ```
 
-> Note: the repository was developed and verified in a sandbox without a Docker daemon using Java 21 + Maven 3.9.16 + PostgreSQL 18 + Redis 7.4 natively. The frontend was built, unit-tested and exercised against the running backend with Node 22 + Vite; `frontend/Dockerfile`, `frontend/nginx.conf` and the Compose/monitoring files are provided and statically validated, but the Compose stack itself was not executed there.
+> Note: the repository was initially developed in a sandbox without a Docker daemon, using Java 21 + Maven 3.9.16 + PostgreSQL 18 + Redis 7.4 natively. The full Compose stack was later built and started with Docker 29.10 + Compose 5.8 and smoke-tested end-to-end (nginx-served React UI, API proxy, short-link redirects, Swagger, admin stats, Prometheus scraping and Grafana health); the local non-Docker workflow above remains supported.
 
 ---
 
