@@ -1,0 +1,38 @@
+# Integration-test profile.
+# Expects a reachable PostgreSQL (database "linkpulse_test") and Redis. When using Docker Compose:
+#   docker compose up -d postgres redis
+# and create the test database once:
+#   docker compose exec postgres createdb -U linkpulse linkpulse_test
+# Defaults target localhost; override with TEST_DB_URL / TEST_DB_USER / TEST_DB_PASSWORD / REDIS_HOST / REDIS_PORT.
+spring:
+  datasource:
+    url: ${TEST_DB_URL:jdbc:postgresql://localhost:5432/linkpulse_test}
+    username: ${TEST_DB_USER:linkpulse}
+    password: ${TEST_DB_PASSWORD:linkpulse}
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      database: 15
+
+linkpulse:
+  base-url: http://short.test
+  analytics:
+    async:
+      # Click tracking runs on the request thread so analytics assertions are deterministic.
+      # AsyncClickTrackingIntegrationTest re-enables the real executor explicitly.
+      enabled: false
+  rate-limit:
+    url-create:
+      capacity: 1000
+      refill-per-minute: 1000
+  cache:
+    redirect:
+      lock-wait-attempts: 40
+      lock-wait-interval-ms: 10
+
+logging:
+  level:
+    root: WARN
+    com.linkpulse: INFO
+    org.flywaydb: WARN
