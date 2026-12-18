@@ -16,3 +16,7 @@ target/
 .DS_Store
 *.log
 .env
+
+### Node / frontend ###
+node_modules/
+dist/

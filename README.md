@@ -1,8 +1,8 @@
 # LinkPulse
 
-A production-oriented URL shortener and click-analytics backend built with **Spring Boot 3.5**, **Java 21**, **PostgreSQL**, and **Redis**.
+A production-oriented URL shortener, click-analytics platform and **React dashboard** built with **Spring Boot 3.5**, **Java 21**, **PostgreSQL**, **Redis**, and **React 18 + TypeScript**.
 
-The redirect hot path is designed around Redis: cache-aside with jittered TTLs, negative caching, stampede protection via a distributed lock, explicit after-commit invalidation, versioned analytics caches, and atomic token-bucket rate limiting. Click analytics are recorded asynchronously so a redirect never waits for analytics writes.
+The redirect hot path is designed around Redis: cache-aside with jittered TTLs, negative caching, stampede protection via a distributed lock, explicit after-commit invalidation, versioned analytics caches, and atomic token-bucket rate limiting. Click analytics are recorded asynchronously so a redirect never waits for analytics writes. The React SPA ships in the same Compose stack behind nginx: the UI lives under `/app/`, while root paths stay free for short links (`/{shortCode}`) and `/api/` is proxied to Spring Boot on the same origin.
 
 ---
 
@@ -14,6 +14,7 @@ The redirect hot path is designed around Redis: cache-aside with jittered TTLs, 
 - [Quick start](#quick-start)
 - [Configuration](#configuration)
 - [API reference](#api-reference)
+- [Frontend](#frontend)
 - [Caching deep dive](#caching-deep-dive)
 - [Click tracking pipeline](#click-tracking-pipeline)
 - [Data model](#data-model)
@@ -34,8 +35,9 @@ The redirect hot path is designed around Redis: cache-aside with jittered TTLs, 
 - **Analytics** – total clicks, clicks per day (zero-filled series), per hour-of-day (24 buckets), breakdown by device, browser, OS and referrer, recent clicks, top links, and a per-user dashboard, all over an arbitrary UTC date range (default last 30 days, max 366).
 - **Admin module** – list users and all links (with owners), disable/enable users, disable/enable abusive links, and a system stats endpoint combining database counts, cache effectiveness, click-pipeline health, rate-limiter counters and Redis `INFO`.
 - **Rate limiting** – atomic Redis token bucket via a Lua script (server-side `TIME`) keyed per user on URL creation, returning `429` with `Retry-After`.
+- **Web UI (React)** – sign in/register, dashboard with click trends and top links, link CRUD with copy-to-clipboard, create/edit modals and enable/disable/delete actions, per-link analytics (daily/hourly charts, device/browser/OS/referrer breakdowns, recent clicks, 7/30/90-day presets and validated custom ranges), and an admin console with users, all links and live Redis/cache/rate-limiter telemetry.
 - **Observability** – Spring Boot Actuator health probes, Prometheus metrics including custom cache/redirect/pipeline metrics, OpenAPI/Swagger UI, and a provisioned Grafana dashboard.
-- **Ops** – multi-stage `Dockerfile`, `docker-compose.yml` with PostgreSQL, Redis (LRU + memory cap), app, Prometheus and Grafana, plus a k6 load test.
+- **Ops** – multi-stage `Dockerfile`s for the backend and frontend, `docker-compose.yml` with PostgreSQL, Redis (LRU + memory cap), app, nginx-served React frontend, Prometheus and Grafana, plus a k6 load test.
 
 ---
 
@@ -49,8 +51,10 @@ The redirect hot path is designed around Redis: cache-aside with jittered TTLs, 
 | Cache / rate limit | Redis 7.4 (`StringRedisTemplate`, Lua scripts) |
 | Auth | Spring Security + JJWT 0.12.7 (HS256) |
 | API docs | springdoc-openapi 2.10.2 (Swagger UI at `/swagger-ui.html`) |
+| Frontend | React 18.3, TypeScript 5.6, Vite 5, React Router 6, Recharts 2, lucide-react (plain CSS design system, no UI framework) |
+| Frontend serving | nginx 1.27 (static SPA under `/app/` + same-origin proxy to Spring Boot) |
 | Metrics | Micrometer + Prometheus registry |
-| Tests | JUnit 5, Mockito, AssertJ, Awaitility, real PostgreSQL + Redis integration tests |
+| Tests | JUnit 5, Mockito, AssertJ, Awaitility, real PostgreSQL + Redis integration tests; Vitest for frontend libraries |
 | Load test | k6 |
 
 ---
@@ -72,6 +76,8 @@ com.linkpulse
 ├── config/        AppProperties, SecurityConfig, AsyncConfig, OpenApiConfig, BootstrapAdmin
 └── common/        error model, exception handler, validators, after-commit transaction hooks
 ```
+
+The React frontend under `frontend/` is a separate Vite project. In production its static build is served by nginx at `/app/` on the same origin as the API, so root paths (`/{shortCode}`) remain redirects and no CORS configuration is needed.
 
 ### Request flows
 
@@ -115,18 +121,21 @@ Create/update/delete/admin status changes run inside a transaction. After commit
 
 ## Quick start
 
-### Docker Compose (app + PostgreSQL + Redis + Prometheus + Grafana)
+### Docker Compose (frontend + app + PostgreSQL + Redis + Prometheus + Grafana)
 
 ```bash
 docker compose up --build -d
-curl http://localhost:8080/actuator/health
+curl http://localhost:3000/actuator/health
 ```
 
 | Service | URL | Notes |
 |---|---|---|
-| LinkPulse API | http://localhost:8080 | Swagger UI at `/swagger-ui.html` |
+| LinkPulse web UI | http://localhost:3000/app/ | React dashboard (http://localhost:3000/ redirects to `/app/`); short links resolve at `http://localhost:3000/{shortCode}` |
+| LinkPulse API | http://localhost:3000 (via nginx) · http://localhost:8080 (direct) | Swagger UI at http://localhost:3000/swagger-ui.html |
 | Prometheus | http://localhost:9090 | scrapes `app:8080/actuator/prometheus` |
-| Grafana | http://localhost:3000 | `admin` / `admin` (override with `GRAFANA_PASSWORD`); dashboard **LinkPulse — Redirects, Cache & Analytics** is provisioned |
+| Grafana | http://localhost:3001 | `admin` / `admin` (override with `GRAFANA_PASSWORD`); dashboard **LinkPulse — Redirects, Cache & Analytics** is provisioned |
+
+Ports can be changed with `FRONTEND_PORT` (default `3000`), `GRAFANA_PORT` (default `3001`) and `POSTGRES_PORT`/`REDIS_PORT`. `BASE_URL` defaults to `http://localhost:3000` in Compose so generated short links point at the nginx entry point; if you change `FRONTEND_PORT`, set `BASE_URL` to match.
 
 Default compose settings create an admin account `admin@linkpulse.local` / `admin12345` (override with `ADMIN_EMAIL` / `ADMIN_PASSWORD`) and use development-only secrets. For anything beyond local use, set `JWT_SECRET` (≥ 32 bytes), `POSTGRES_PASSWORD`, `ADMIN_PASSWORD`, `GRAFANA_PASSWORD` and `BASE_URL` in the environment or a `.env` file.
 
@@ -134,11 +143,19 @@ Postgres data, Prometheus data and Grafana state live in named volumes (`docker 
 
 ### Running locally without Docker
 
-Requirements: Java 21, Maven 3.9+, PostgreSQL (14+), Redis 7+.
+Requirements: Java 21, Maven 3.9+, PostgreSQL (14+), Redis 7+, and for the UI Node.js 22 + npm.
 
 ```bash
 createdb linkpulse          # or CREATE DATABASE linkpulse;
 mvn spring-boot:run          # Flyway applies V1__init.sql on startup
+```
+
+In a second terminal, start the Vite dev server (it proxies `/api`, `/actuator`, `/v3` and `/swagger-ui` to `http://localhost:8080`):
+
+```bash
+cd frontend
+npm install
+npm run dev                  # http://localhost:5173/app/
 ```
 
 Environment overrides (all have local defaults):
@@ -153,7 +170,7 @@ export ADMIN_EMAIL=admin@linkpulse.local ADMIN_PASSWORD=admin12345
 mvn spring-boot:run
 ```
 
-> Note: the repository was developed and verified in a sandbox without a Docker daemon using Java 21 + Maven 3.9.16 + PostgreSQL 18 + Redis 7.4 natively. `Dockerfile` and compose/monitoring files are provided and syntactically validated, but the Compose stack itself was not executed there.
+> Note: the repository was developed and verified in a sandbox without a Docker daemon using Java 21 + Maven 3.9.16 + PostgreSQL 18 + Redis 7.4 natively. The frontend was built, unit-tested and exercised against the running backend with Node 22 + Vite; `frontend/Dockerfile`, `frontend/nginx.conf` and the Compose/monitoring files are provided and statically validated, but the Compose stack itself was not executed there.
 
 ---
 
@@ -167,7 +184,7 @@ Key settings in `src/main/resources/application.yml` (override via environment v
 | `spring.datasource.url` | `DB_URL` | `jdbc:postgresql://localhost:5432/linkpulse` | PostgreSQL JDBC URL |
 | `spring.datasource.username/password` | `DB_USER` / `DB_PASSWORD` | `linkpulse` / `linkpulse` | DB credentials |
 | `spring.data.redis.host/port/database` | `REDIS_HOST` / `REDIS_PORT` / `REDIS_DB` | `localhost` / `6379` / `0` | Redis connection |
-| `linkpulse.base-url` | `BASE_URL` | `http://localhost:8080` | Prefix for `shortUrl` in responses |
+| `linkpulse.base-url` | `BASE_URL` | `http://localhost:8080` (Compose: `http://localhost:3000`) | Prefix for `shortUrl` in responses |
 | `linkpulse.security.jwt.secret` | `JWT_SECRET` | dev secret (32+ bytes) | HS256 signing key — **must change in production** |
 | `linkpulse.security.jwt.access-ttl` | — | `15m` | Access token lifetime |
 | `linkpulse.security.jwt.refresh-ttl` | — | `7d` | Refresh token lifetime |
@@ -341,6 +358,38 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" http://localhost:8080/api/admin/
 
 ---
 
+## Frontend
+
+`frontend/` contains the React + TypeScript dashboard for the API. It is served under `/app/` so short links keep the root of the origin (`http://localhost:3000/launch-2026` → redirect, `http://localhost:3000/app/links` → SPA).
+
+| Route | Access | What it does |
+|---|---|---|
+| `/login`, `/register` | public | Sign in or create an account (registration signs in automatically). Disabled or rate-limited accounts get clear API error messages. |
+| `/` | signed in | Dashboard: total/active links, clicks in range, all-time clicks, average per day, an area chart of clicks per day, top links and the latest 10 clicks across all links. |
+| `/links` | signed in | Paginated link library with All/Active/Disabled filter, copy short link, create/edit modal (destination, title, custom alias, expiry, enabled toggle), quick enable/disable and delete with confirmation. |
+| `/links/:id` | signed in (owner or admin) | Per-link analytics: clicks in range, average/day, all-time total, peak UTC hour, daily area chart, 24-hour bar chart, breakdown cards for device/browser/OS/referrer, and recent clicks. |
+| `/admin` | `ADMIN` only | Overview tiles + live redis telemetry (redirect cache hit ratio, DB loads, stampede waits/fallbacks/cache errors, analytics cache, click pipeline, rate limiter, Redis memory/clients/uptime, all-time top links), plus user and link management with disable/enable actions. Non-admin users see an in-app "Admins only" panel. |
+
+Design and engineering notes:
+
+- **Visual system**: self-contained dark theme in `src/styles.css` (violet → cyan accents, glassy cards, skeleton loaders, modals, toasts, responsive sidebar drawer, reduced-motion support). No Tailwind or external font CDN; icons come from `lucide-react` and charts from `recharts`.
+- **Auth**: access/refresh token pair stored in `localStorage` under `linkpulse.auth`. `src/lib/api.ts` attaches the bearer token, and on `401` runs a **single-flight** `POST /api/auth/refresh` (refresh tokens rotate on every use, so concurrent 401s share one refresh call), then retries the original request once; if refresh fails, tokens are cleared and the app returns to `/login`.
+- **Date ranges**: 7/30/90-day presets and custom UTC date inputs validated client-side (valid calendar dates, start ≤ end, ≤ 366 days) before hitting the analytics API.
+- **Same-origin proxying**: in production nginx (`frontend/nginx.conf`) serves the built SPA at `/app/` with an SPA fallback and long-lived caching for hashed assets, proxies `/api/`, `/actuator/`, `/v3/` and `/swagger-ui/` to `app:8080`, and forwards every other root path to `app:8080` as a short-link redirect. In development Vite proxies the same prefixes to `http://localhost:8080`. Because UI and API share an origin in both modes, the backend needs no CORS changes.
+- **Types**: `src/types.ts` mirrors the backend DTOs (`ShortUrl`, `DashboardAnalytics`, `LinkAnalytics`, `AdminStats`, `PageResponse<T>`, …).
+
+```bash
+cd frontend
+npm install
+npm run dev        # http://localhost:5173/app/ (proxies API to localhost:8080)
+npm test           # Vitest: date/format helpers and the API client (refresh, errors, 429)
+npm run build      # tsc --noEmit + production bundle in dist/
+```
+
+In Docker Compose the multi-stage `frontend/Dockerfile` builds the bundle on Node 22 and serves it from nginx on port 3000.
+
+---
+
 ## Caching deep dive
 
 All keys are defined in `CacheKeys`:
@@ -465,14 +514,17 @@ Custom metrics exported at `/actuator/prometheus` (all tagged `application="link
 ## Testing
 
 ```bash
-# Unit + integration tests (requires local PostgreSQL and Redis as described below)
+# Backend: unit + integration tests (requires local PostgreSQL and Redis as described below)
 mvn test
 
-# Unit tests only (fast, no PostgreSQL/Redis needed)
+# Backend: unit tests only (fast, no PostgreSQL/Redis needed)
 mvn test -Dtest='!*IntegrationTest'
+
+# Frontend (Node 22): library + API-client tests and production build
+cd frontend && npm test && npm run build
 ```
 
-The suite has **131 tests**, all passing:
+The backend suite has **131 tests** and the frontend has **24 Vitest tests**, all passing:
 
 - **Unit tests (Mockito + JUnit 5, no Spring context)**: `UserAgentParserTest` (12), `ReferrerNormalizerTest` (4), `UrlValidatorTest` (12), `ShortCodeGeneratorTest` (3), `JwtServiceTest` (5), `UrlServiceTest` (13), `AuthServiceTest` (10), `RedirectServiceTest` (9), `RedirectCacheTest` (6), `AnalyticsServiceTest` (8), `ClickTrackingServiceTest` (2), `ClickTrackingListenerTest` (2), `RedisRateLimiterTest` (4).
 - **Integration tests** (`@SpringBootTest(RANDOM_PORT)` against real PostgreSQL + Redis):
@@ -485,6 +537,10 @@ The suite has **131 tests**, all passing:
   - `AdminIntegrationTest` – `403` for `USER`/`401` anonymous, paginated users, disabling a user blocks access and revokes refresh tokens, self-disable rejected, admin blocks link with immediate cache eviction + version bump + `410`, re-enable, stats payload incl. Redis `INFO`.
   - `AsyncClickTrackingIntegrationTest` – dedicated context with the real async executor: redirects return immediately, AssertJ/Awaitility waits until clicks are persisted, deleted-link click failures are isolated, failure metric increments.
   - `ObservabilityIntegrationTest` – health probes, Prometheus custom metric names, OpenAPI document and Swagger UI, JSON errors for unknown API paths and wrong methods.
+- **Frontend tests** (Vitest, Node environment, mocked `fetch`):
+  - `dates.test.ts` – UTC date math across month/leap/year boundaries, presets, range validation (≤ 366 days, ordering, invalid calendar dates).
+  - `format.test.ts` – number/percent/compact/date/relative/uptime formatting and `datetime-local` round-tripping.
+  - `api.test.ts` – bearer attachment, JSON/204 handling, single-flight rotating refresh on 401 with retry, token clearing on refresh failure, structured error parsing (`details`, `Retry-After`/429).
 
 ### Integration test environment
 
@@ -544,6 +600,8 @@ An earlier post-drain pair showed the same trend (13,712 req/s / p95 6.45 ms cac
 - **Analytics granularity**: `daily_click_stats` pre-aggregates only per-day totals. Hourly, breakdown and recent queries scan `click_events` for the selected range; at very large link volumes, hourly rollup tables or approximate distinct counts would be the next step. `click_events` also has no retention policy yet.
 - **Lock lease vs slow DB**: if the lock holder takes longer than `lock-ttl` (3 s), waiters fall back to PostgreSQL (still correct, just extra load); the 3 s lease is far above normal indexed lookups.
 - **JWT access token revocation**: disabling a user takes effect immediately because the filter reloads the user row, but a deleted user or role demotion is simply reflected by that reload as well. This costs one indexed DB lookup per authenticated request; a short-lived user cache with invalidation would be the optimisation if that lookup ever matters. Access tokens are stateless otherwise.
+- **Frontend token storage**: the SPA keeps access and refresh tokens in `localStorage`, which is simple and works with the same-origin API but is readable by any XSS on the origin. A production hardening step is moving the refresh token to an `HttpOnly; Secure; SameSite` cookie with CSRF protection and keeping only the short-lived access token in memory.
+- **Frontend test scope**: Vitest covers pure logic and the API client; component/page rendering is not covered by automated DOM tests (no jsdom/Testing Library), and the UI was exercised manually against the running backend.
 - **No email verification / password reset**: out of scope for this brief.
 - **Actuator exposure**: convenient for the demo/Compose stack; restrict at the network layer in production.
 - Possible additions: OpenAPI-generated TypeScript client, BRIN/partitioning on `click_events`, GeoIP enrichment, custom domains, Redis Cluster support, Testcontainers-based test profile for CI (the current integration tests accept env overrides for exactly this).
@@ -566,6 +624,18 @@ linkpulse/
 │       ├── provisioning/datasources/prometheus.yml
 │       ├── provisioning/dashboards/dashboards.yml
 │       └── dashboards/linkpulse.json # 13-panel dashboard
+├── frontend/
+│   ├── Dockerfile                    # Node 22 build → nginx 1.27
+│   ├── nginx.conf                    # SPA at /app/, API proxy, short-link pass-through
+│   ├── package.json
+│   ├── vite.config.ts                # base /app/, dev proxy to :8080
+│   └── src/
+│       ├── lib/                      # api client, dates, formatting (+ Vitest tests)
+│       ├── context/                  # AuthContext, ToastContext
+│       ├── components/               # layout, charts, modals, tables, admin overview
+│       ├── pages/                    # Login, Register, Dashboard, Links, Analytics, Admin, 404
+│       ├── App.tsx / main.tsx
+│       └── styles.css                # design system
 └── src/
     ├── main/
     │   ├── java/com/linkpulse/…      # modular monolith (see Architecture)
