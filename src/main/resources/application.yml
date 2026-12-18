@@ -1,0 +1,125 @@
+server:
+  port: ${SERVER_PORT:8080}
+  error:
+    include-message: never
+    include-stacktrace: never
+  tomcat:
+    threads:
+      max: 200
+
+spring:
+  application:
+    name: linkpulse
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/linkpulse}
+    username: ${DB_USER:linkpulse}
+    password: ${DB_PASSWORD:linkpulse}
+    hikari:
+      pool-name: LinkPulseHikariPool
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+      minimum-idle: 5
+      connection-timeout: 3000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+          batch_size: 25
+        order_inserts: true
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: ${REDIS_DB:0}
+      timeout: 2s
+      connect-timeout: 2s
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+    deserialization:
+      fail-on-unknown-properties: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: when-authorized
+      probes:
+        enabled: true
+  health:
+    redis:
+      enabled: true
+    db:
+      enabled: true
+  metrics:
+    tags:
+      application: linkpulse
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
+    tags-sorter: alpha
+
+logging:
+  level:
+    root: INFO
+    com.linkpulse: INFO
+    org.springframework.web: INFO
+
+linkpulse:
+  # Public base URL used when building short links in API responses.
+  base-url: ${BASE_URL:http://localhost:8080}
+  security:
+    jwt:
+      # HS256 secret. MUST be overridden in production (min 32 bytes).
+      secret: ${JWT_SECRET:change-me-in-production-linkpulse-dev-secret-key-0123456789}
+      issuer: linkpulse
+      access-ttl: 15m
+      refresh-ttl: 7d
+  cache:
+    redirect:
+      # When false the redirect path always reads PostgreSQL (used as a load-testing baseline).
+      enabled: ${CACHE_REDIRECT_ENABLED:true}
+      ttl: 30m
+      jitter: 5m
+      negative-ttl: 30s
+      inactive-ttl: 2m
+      lock-ttl: 3s
+      lock-wait-attempts: 12
+      lock-wait-interval-ms: 25
+    analytics:
+      ttl: 60s
+      version-ttl: 30d
+  rate-limit:
+    url-create:
+      enabled: ${RATE_LIMIT_ENABLED:true}
+      capacity: 20
+      refill-per-minute: 20
+  analytics:
+    async:
+      # false runs click tracking on the request thread (deterministic tests / local debugging).
+      enabled: ${ANALYTICS_ASYNC_ENABLED:true}
+      core-pool-size: 2
+      max-pool-size: 4
+      queue-capacity: 5000
+  bootstrap-admin:
+    # Optional: when both are non-blank an ADMIN account is created at startup if absent.
+    email: ${ADMIN_EMAIL:}
+    password: ${ADMIN_PASSWORD:}
